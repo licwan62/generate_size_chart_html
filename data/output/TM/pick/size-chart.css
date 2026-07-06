@@ -42,7 +42,7 @@
   --page-text: #111111;
   --table-row-height: 30px;
   --table-header-height: 30px;
-  --brand-block-gap: 8px;
+  --brand-block-gap: 10px;
   --brand-title-background: #1a77bb;
   --brand-title-text: #ffffff;
   --table-background: #ffffff;
@@ -52,9 +52,9 @@
   --header-text: #f1f1f1;
   --table-border-color: #ffffff;
   --table-border-width: 2px;
-  --table-outline-color: rgba(0, 0, 0, 0.08);
+  --table-outline-color: rgba(0, 0, 0, 0.1);
   --table-outline-width: 0px;
-  --table-radius: 6px;
+  --table-radius: 10px;
   --brand-block-padding: 0px;
   --cell-padding-x: 5px;
   --size-cell-padding-x: 2px;
@@ -72,19 +72,20 @@
   --size-col-width: 15%;
   --base-font-family: D-DIN-PRO, sans-serif;
   --make-font-family: D-DIN-PRO, Helvetica, sans-serif;
-  --make-font-size: 25px;
+  --make-font-size: 30px;
   --make-font-weight: 700;
+  --brand-title-height: 50px;
   --brand-padding-y: 5px;
   --brand-padding-x: 10px;
   --brand-title-transform: uppercase;
   --brand-title-align: left;
   --description-font-family: D-DIN-PRO, Helvetica, sans-serif;
-  --description-font-size: 15px;
+  --description-font-size: 12px;
   --description-font-weight: 400;
   --description-text: #ffffff;
   --description-margin-top: 2px;
   --description-text-transform: none;
-  --brand-part-font-size: 20px;
+  --brand-part-font-size: 18px;
   --brand-part-align: center;
   --brand-logo-opacity: 0.8;
   --brand-logo-width: 46px;
@@ -144,9 +145,10 @@
   --bed-col-width: 20%;
   --size-col-width: 15%;
   --make-font-family: D-DIN-PRO, Helvetica, sans-serif;
+  --brand-title-height: 60px;
   --brand-title-align: left;
   --description-font-family: D-DIN-PRO, Helvetica, sans-serif;
-  --description-font-size: 20px;
+  --description-font-size: 30px;
   --description-font-weight: 400;
   --description-text: #ffffff;
   --description-margin-top: 5px;
@@ -230,6 +232,7 @@ body {
 .brand-table h2 {
   position: relative;
   margin: 0;
+  min-height: var(--brand-title-height);
   padding: var(--brand-padding-y) var(--brand-padding-x);
   background: var(--brand-title-background);
   color: var(--brand-title-text);

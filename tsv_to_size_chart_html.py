@@ -15,6 +15,7 @@ import csv
 import html
 import os
 import re
+import shutil
 import sys
 from collections import OrderedDict
 from datetime import datetime
@@ -27,6 +28,7 @@ DEFAULT_COLUMNS = ["MODEL", "YEAR", "TYPE", "SIZE"]
 NON_PICKUP_COLUMNS = ["MODEL", "YEAR", "TYPE", "SIZE"]
 PICKUP_COLUMNS = ["YEAR", "CAB", "BED", "SIZE"]
 NULL_SIZE_BACKSIZE = "无可用尺码"
+LOGO_FILE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 DEFAULT_COLUMN_SOURCES = {
     "non_pickup": {
         "MAKE": ["MAKE"],
@@ -134,6 +136,7 @@ body {
 .brand-table h2 {
   position: relative;
   margin: 0;
+  min-height: var(--brand-title-height);
   padding: var(--brand-padding-y) var(--brand-padding-x);
   background: var(--brand-title-background);
   color: var(--brand-title-text);
@@ -465,6 +468,7 @@ CSS_CONFIG = [
     ("make_font_family", "make-font-family", "Arial, Helvetica, sans-serif", ""),
     ("make_font_size", "make-font-size", "25px", "px"),
     ("make_font_weight", "make-font-weight", "700", ""),
+    ("brand_height_px", "brand-title-height", "auto", "px"),
     ("make_padding_y", "brand-padding-y", "5px", "px"),
     ("brand_padding_x", "brand-padding-x", "10px", "px"),
     ("brand_title_transform", "brand-title-transform", "uppercase", ""),
@@ -860,11 +864,18 @@ def apply_cli_css_overrides(config: dict[str, str], args: argparse.Namespace) ->
 
 
 def apply_config(args: argparse.Namespace) -> argparse.Namespace:
-    config = apply_cli_css_overrides(read_flat_yaml(args.config_path), args)
     cli_options = set()
     for item in sys.argv[1:]:
         if item.startswith("--"):
             cli_options.add(item.split("=", 1)[0])
+    if "--config-path" in cli_options and not args.config_path.exists():
+        hint = ""
+        yaml_candidate = args.config_path.with_suffix(".yaml")
+        if yaml_candidate.exists():
+            hint = f" Did you mean {yaml_candidate}?"
+        raise FileNotFoundError(f"Config file not found: {args.config_path}.{hint}")
+
+    config = apply_cli_css_overrides(read_flat_yaml(args.config_path), args)
 
     mapping = {
         "page_bottom_safe_margin_px": (
@@ -881,6 +892,8 @@ def apply_config(args: argparse.Namespace) -> argparse.Namespace:
         "line_height": ("line_height", "--line-height", float),
         "table_row_height_px": ("table_row_height_px", "--table-row-height-px", int),
         "make_height_px": ("brand_title_height_px", "--brand-title-height-px", int),
+        "brand_height_px": ("brand_title_height_px", "--brand-title-height-px", int),
+        "brand_title_height_px": ("brand_title_height_px", "--brand-title-height-px", int),
         "header_height_px": ("table_header_height_px", "--table-header-height-px", int),
         "brand_block_gap_px": ("table_gap_px", "--table-gap-px", int),
         "title": ("title", "--title", str),
@@ -904,6 +917,19 @@ def apply_config(args: argparse.Namespace) -> argparse.Namespace:
 
     if "show_title" in config and "--show-title" not in cli_options:
         args.show_title = config["show_title"].lower() in {"true", "yes", "1"}
+
+    if args.input is None and config.get("input", "").strip():
+        args.input = Path(config["input"].strip())
+
+    if args.non_pickup_input is None and "--non-pickup-input" not in cli_options:
+        value = config.get("non_pickup_input", "").strip() or config.get("nonpick_input", "").strip()
+        if value:
+            args.non_pickup_input = Path(value)
+
+    if args.pickup_input is None and "--pickup-input" not in cli_options:
+        value = config.get("pickup_input", "").strip() or config.get("pick_input", "").strip()
+        if value:
+            args.pickup_input = Path(value)
 
     return args
 
@@ -929,8 +955,131 @@ def read_tsv(path: Path) -> list[dict[str, str]]:
         return rows
 
 
+def cell_text(value: object) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def read_xlsx(path: Path, sheet_name: str = "") -> list[dict[str, str]]:
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise RuntimeError("Reading XLSX input requires openpyxl. Install it or save the file as TSV.") from exc
+
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        if sheet_name:
+            if sheet_name not in workbook.sheetnames:
+                raise ValueError(f"{path} has no worksheet named {sheet_name}.")
+            sheet = workbook[sheet_name]
+        else:
+            sheet = workbook.active
+
+        rows_iter = sheet.iter_rows(values_only=True)
+        try:
+            header_values = next(rows_iter)
+        except StopIteration:
+            raise ValueError(f"{path} worksheet {sheet.title} has no rows.") from None
+
+        headers = [cell_text(value) for value in header_values]
+        if not any(headers):
+            raise ValueError(f"{path} worksheet {sheet.title} has no header row.")
+
+        rows: list[dict[str, str]] = []
+        for row_number, values in enumerate(rows_iter, start=2):
+            cleaned: dict[str, str] = {}
+            extra_values: list[str] = []
+            for index, value in enumerate(values):
+                text = cell_text(value)
+                if index >= len(headers) or not headers[index]:
+                    if text:
+                        extra_values.append(text)
+                    continue
+                cleaned[headers[index]] = text
+            if extra_values:
+                raise ValueError(
+                    f"{path} worksheet {sheet.title} row {row_number} has more columns than the header row: "
+                    + ", ".join(extra_values[:5])
+                )
+            for header in headers:
+                if header:
+                    cleaned.setdefault(header, "")
+            if any(cleaned.values()):
+                rows.append(cleaned)
+        return rows
+    finally:
+        workbook.close()
+
+
+def read_input_table(path: Path, sheet_name: str = "") -> list[dict[str, str]]:
+    if not path.exists():
+        raise FileNotFoundError(f"Input file not found: {path}")
+    suffix = path.suffix.lower()
+    if suffix in {".xlsx", ".xlsm"}:
+        return read_xlsx(path, sheet_name)
+    if suffix in {".tsv", ".txt", ""}:
+        return read_tsv(path)
+    raise ValueError(f"Unsupported input file type: {path.suffix or '(none)'}. Use TSV or XLSX.")
+
+
 def parse_column_sources(value: str) -> list[str]:
     return [item for item in re.split(r"[\s,]+", value.strip()) if item]
+
+
+def parse_filter_rules(value: str) -> list[tuple[str, str]]:
+    rules: list[tuple[str, str]] = []
+    for item in re.split(r"[;\n]+", value):
+        text = item.strip()
+        if not text:
+            continue
+        if "!=" in text:
+            raise ValueError(f"Only equality filters are supported: {text}")
+        if "=" not in text:
+            raise ValueError(f"Filter must use COLUMN=VALUE syntax: {text}")
+        column, expected = text.split("=", 1)
+        column = column.strip()
+        expected = expected.strip().strip("'\"")
+        if not column:
+            raise ValueError(f"Filter column cannot be blank: {text}")
+        rules.append((column, expected))
+    return rules
+
+
+def profile_filter_rules(config: dict[str, str], profile_key: str) -> list[tuple[str, str]]:
+    values = []
+    shared = config.get("exclude_rows", "").strip() or config.get("filter_exclude_rows", "").strip()
+    if shared:
+        values.append(shared)
+    prefixed = (
+        next(iter(profile_config_values(config, profile_key, "exclude_rows")), "")
+        or next(iter(profile_config_values(config, profile_key, "filter_exclude_rows")), "")
+    )
+    if prefixed:
+        values.append(prefixed)
+    rules: list[tuple[str, str]] = []
+    for value in values:
+        rules.extend(parse_filter_rules(value))
+    return rules
+
+
+def filter_rows_by_rules(rows: list[dict[str, str]], rules: list[tuple[str, str]]) -> list[dict[str, str]]:
+    if not rules:
+        return rows
+    return [
+        row
+        for row in rows
+        if not any(row.get(column, "").strip() == expected for column, expected in rules)
+    ]
+
+
+def profile_sheet_name(config: dict[str, str], profile_key: str) -> str:
+    return (
+        next(iter(profile_config_values(config, profile_key, "sheet")), "")
+        or next(iter(profile_config_values(config, profile_key, "sheet_name")), "")
+        or config.get("sheet", "").strip()
+        or config.get("sheet_name", "").strip()
+    )
 
 
 def configured_column_sources(
@@ -973,6 +1122,8 @@ def apply_column_sources(
         for row in rows:
             for source in sources:
                 value = row.get(source, "").strip()
+                if target_column == "TITLE" and value.startswith("#"):
+                    continue
                 if value:
                     row[target_column] = value
                     break
@@ -1143,16 +1294,41 @@ def resolve_logo_dir(config: dict[str, str]) -> Path:
     return path
 
 
-def build_brand_logo_map(config: dict[str, str], output_dir: Path) -> dict[str, str]:
+def resolve_output_logo_dir(output_dir: Path) -> Path:
+    resolved_output_dir = output_dir.resolve()
+    for path in (resolved_output_dir, *resolved_output_dir.parents):
+        if path.name.lower() == "output":
+            return path / "img_logos"
+    return resolved_output_dir / "img_logos"
+
+
+def prepare_output_logo_dir(config: dict[str, str], output_dir: Path) -> Path | None:
     if not is_enabled_config(config.get("brand_logo_enabled", "true"), True):
-        return {}
+        return None
     logo_dir = resolve_logo_dir(config)
     if not logo_dir.exists():
+        return None
+
+    output_logo_dir = resolve_output_logo_dir(output_dir)
+    if logo_dir.resolve() == output_logo_dir.resolve():
+        return output_logo_dir
+
+    output_logo_dir.mkdir(parents=True, exist_ok=True)
+    for logo_path in sorted(logo_dir.iterdir()):
+        if not logo_path.is_file() or logo_path.suffix.lower() not in LOGO_FILE_EXTENSIONS:
+            continue
+        shutil.copy2(logo_path, output_logo_dir / logo_path.name)
+    return output_logo_dir
+
+
+def build_brand_logo_map(config: dict[str, str], output_dir: Path) -> dict[str, str]:
+    logo_dir = prepare_output_logo_dir(config, output_dir)
+    if logo_dir is None:
         return {}
 
     logo_map: dict[str, str] = {}
     for logo_path in sorted(logo_dir.iterdir()):
-        if not logo_path.is_file() or logo_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}:
+        if not logo_path.is_file() or logo_path.suffix.lower() not in LOGO_FILE_EXTENSIONS:
             continue
         try:
             rel_path = os.path.relpath(logo_path, output_dir).replace(os.sep, "/")
@@ -1227,6 +1403,7 @@ def write_generation_log(
         lines.extend(
             [
                 f"- {summary['path']}",
+                f"  Sheet: {summary.get('sheet_name') or '(default)'}",
                 f"  Profile: {summary['profile']}",
                 f"  Rows after filtering: {summary['rows']}",
                 f"  Titles: {summary['brands']}",
@@ -1263,7 +1440,7 @@ def choose_stripe_column(rows: list[dict[str, str]], configured_column: str) -> 
     input_columns = set(rows[0].keys()) if rows else set()
     if configured_column:
         if configured_column not in input_columns:
-            raise ValueError(f"Stripe column not found in input TSV: {configured_column}")
+            raise ValueError(f"Stripe column not found in input: {configured_column}")
         return configured_column
     if "排序车型" in input_columns:
         return "排序车型"
@@ -1347,31 +1524,35 @@ def render_table(
 
 
 def estimated_text_lines(text: str, font_size: int, inner_width: float) -> int:
-    average_char_width = font_size * 0.62
+    average_char_width = font_size * 0.75
     chars_per_line = max(1, int(inner_width // max(1, average_char_width)))
     return max(1, (len(text.upper()) + chars_per_line - 1) // chars_per_line)
 
 
 def estimated_brand_title_height(brand: str, description: str, args: argparse.Namespace) -> int:
+    configured_height = max(0, getattr(args, "brand_title_height_px", 0))
     font_size = max(1, getattr(args, "brand_title_font_size_px", 25))
     description_font_size = max(1, getattr(args, "description_font_size_px", 14))
     description_margin_top = max(0, getattr(args, "description_margin_top_px", 2))
     padding_y = max(0, getattr(args, "brand_title_padding_y_px", 5))
     padding_x = max(0, getattr(args, "brand_title_padding_x_px", 10))
+    logo_width = max(0, getattr(args, "brand_logo_width_px", 0))
+    logo_right = max(0, getattr(args, "brand_logo_right_px", 0))
+    logo_reserved_width = logo_width + logo_right if getattr(args, "brand_logo_enabled", True) else 0
     line_height = max(0.1, args.line_height)
     page_width = max(1, getattr(args, "page_width_px", 2000))
     page_padding = max(0, getattr(args, "page_padding_px", 14))
     columns = max(1, getattr(args, "columns", 1))
     column_gap = max(0, getattr(args, "column_gap_px", 0))
     column_width = max(1, (page_width - (2 * page_padding) - ((columns - 1) * column_gap)) / columns)
-    inner_width = max(1, column_width - (2 * padding_x))
+    inner_width = max(1, column_width - (2 * padding_x) - logo_reserved_width)
     title_lines = estimated_text_lines(brand, font_size, inner_width)
     title_height = font_size * line_height * title_lines
     if not description:
-        return round(title_height + (2 * padding_y))
+        return max(configured_height, round(title_height + (2 * padding_y)))
     description_lines = estimated_text_lines(description, description_font_size, inner_width)
     description_height = (description_font_size * line_height * description_lines) + description_margin_top
-    return round(title_height + description_height + (2 * padding_y))
+    return max(configured_height, round(title_height + description_height + (2 * padding_y)))
 
 
 def table_height(brand: str, description: str, row_count: int, args: argparse.Namespace) -> int:
@@ -1379,6 +1560,7 @@ def table_height(brand: str, description: str, row_count: int, args: argparse.Na
         estimated_brand_title_height(brand, description, args)
         + args.table_header_height_px
         + (row_count * args.table_row_height_px)
+        + 1
         + args.table_gap_px
     )
 
@@ -1706,7 +1888,7 @@ def combined_input_specs(args: argparse.Namespace) -> list[tuple[Path, str | Non
         return [(specs_by_profile[profile], profile) for profile in order]
 
     if args.input is None:
-        raise ValueError("Pass an input TSV, or use --non-pickup-input/--pickup-input.")
+        raise ValueError("Pass an input TSV/XLSX, or use --non-pickup-input/--pickup-input.")
     return [(args.input, None)]
 
 
@@ -1750,6 +1932,8 @@ def args_for_profile(args: argparse.Namespace, config: dict[str, str], profile_k
     profile_args = copy.copy(args)
     profile_config = config_for_profile(config, profile_key)
     css_vars = css_variables_from_config(profile_config)
+    if profile_config.get("page_bottom_safe_margin_px", "").strip():
+        profile_args.page_bottom_safe_margin_px = max(0, int(profile_config["page_bottom_safe_margin_px"]))
     profile_args.line_height = max(0.1, css_number(css_vars, "page-line-height", profile_args.line_height))
     profile_args.table_row_height_px = max(1, css_int(css_vars, "table-row-height", profile_args.table_row_height_px))
     profile_args.table_header_height_px = max(
@@ -1758,10 +1942,24 @@ def args_for_profile(args: argparse.Namespace, config: dict[str, str], profile_k
     )
     profile_args.table_gap_px = max(0, css_int(css_vars, "brand-block-gap", profile_args.table_gap_px))
     profile_args.brand_title_font_size_px = css_int(css_vars, "make-font-size", 25)
+    profile_args.brand_title_height_px = css_int(
+        css_vars,
+        "brand-title-height",
+        max(0, getattr(profile_args, "brand_title_height_px", 0)),
+    )
     profile_args.description_font_size_px = css_int(css_vars, "description-font-size", 14)
     profile_args.description_margin_top_px = css_int(css_vars, "description-margin-top", 2)
     profile_args.brand_title_padding_y_px = css_int(css_vars, "brand-padding-y", 5)
     profile_args.brand_title_padding_x_px = css_int(css_vars, "brand-padding-x", 10)
+    profile_args.brand_logo_enabled = is_enabled_config(profile_config.get("brand_logo_enabled", "true"), True)
+    profile_args.brand_logo_width_px = css_int(css_vars, "brand-logo-width", 46)
+    profile_args.brand_logo_right_px = css_int(css_vars, "brand-logo-right", 10)
+    profile_args.page_content_height_px = max(
+        1,
+        profile_args.page_height_px
+        - (2 * profile_args.page_padding_px)
+        - profile_args.page_bottom_safe_margin_px,
+    )
     return profile_args
 
 
@@ -1773,11 +1971,11 @@ def prepare_inputs(
 ) -> list[dict[str, object]]:
     prepared_inputs: list[dict[str, object]] = []
     for input_path, forced_profile in input_specs:
-        rows = read_tsv(input_path)
+        profile_key_hint = forced_profile.replace("-", "_") if forced_profile else ""
+        sheet_name = profile_sheet_name(config, profile_key_hint) if profile_key_hint else profile_sheet_name(config, "")
+        rows = read_input_table(input_path, sheet_name)
         source_input_columns = set(rows[0].keys()) if rows else set()
         input_columns = set(source_input_columns)
-        if not args.with_null_size:
-            rows = filter_null_size_rows(rows)
         if not rows:
             continue
         input_columns, profile_name, detected_brand_column, detected_table_columns = detect_profile_with_sources(
@@ -1787,6 +1985,26 @@ def prepare_inputs(
             forced_profile,
         )
         profile_key = profile_name.replace("-", "_")
+        if not sheet_name:
+            sheet_name = profile_sheet_name(config, profile_key)
+            if sheet_name and input_path.suffix.lower() in {".xlsx", ".xlsm"}:
+                rows = read_input_table(input_path, sheet_name)
+                source_input_columns = set(rows[0].keys()) if rows else set()
+                input_columns = set(source_input_columns)
+                input_columns, profile_name, detected_brand_column, detected_table_columns = detect_profile_with_sources(
+                    rows,
+                    input_columns,
+                    config,
+                    forced_profile,
+                )
+                profile_key = profile_name.replace("-", "_")
+
+        if not args.with_null_size:
+            rows = filter_null_size_rows(rows)
+        rows = filter_rows_by_rules(rows, profile_filter_rules(config, profile_key))
+        if not rows:
+            continue
+        input_columns = set(rows[0].keys())
 
         brand_column = (
             args.brand_column
@@ -1835,6 +2053,7 @@ def prepare_inputs(
         prepared_inputs.append(
             {
                 "path": input_path,
+                "sheet_name": sheet_name,
                 "rows": rows,
                 "profile_name": profile_name,
                 "profile_key": profile_key,
@@ -1910,6 +2129,7 @@ def generate_output(
             {
                 "path": input_path,
                 "profile": profile_name,
+                "sheet_name": prepared.get("sheet_name", ""),
                 "rows": len(rows),
                 "brands": len(grouped),
                 "brand_column": brand_column,
