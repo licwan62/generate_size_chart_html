@@ -147,6 +147,29 @@ brand_logo_right: 10px
 `line_height`、`table_row_height_px`、`make_padding_y`、`header_height_px`、`brand_block_gap_px` 会影响分页估算；make 标题栏不再固定高度，会由字体行高和上下 padding 自然撑开，多行标题也会自动变高。
 `make/header/cell/badge` 字号是基准字号；只有某个单元格内容放不下一行时，该单元格才会自动缩小到 `--fit-text-min-font-size` 以上的合适字号。
 
+非皮卡表格可以为 `MODEL / YEAR / TYPE` 设置动态列宽的最小比例：
+
+```yaml
+nonpick_model_col_min_ratio: 18%
+nonpick_year_col_min_ratio: 18%
+nonpick_type_col_min_ratio: 20%
+```
+
+页面会先使用 `nonpick_*_col_width` 的初始比例。检测到文字溢出时，会在不低于上述最小比例的前提下重新分配三列的共享宽度，使三列在基准字号下所需的缩放比例尽量接近；重新分配后仍放不下的单元格才会缩小字体。`SIZE` 列宽和皮卡表列宽不参与该调整。
+
+如需让单个店铺使用不同的源列，可以配置特殊店铺覆盖：
+
+```yaml
+non_pickup_size_column: SIZE
+pickup_size_column: SIZE
+
+special_store_value: HNT
+special_store_non_pickup_size_column: BACKSIZE
+special_store_pickup_size_column: BACKSIZE
+```
+
+上例仅将 `HNT` 的非皮卡和皮卡 `SIZE` 显示值改为 `BACKSIZE`，其他店铺继续使用默认的 `SIZE`。`special_store_value` 留空时不启用特殊处理；规则按行匹配，因此包含多个店铺的同一个输入文件也不会互相污染。
+
 ## 从 CSS 回写 prefer
 
 如果你已经手改了某个输出目录里的 `size-chart.css`，可以把它合并回 `prefer.yaml`。CSS 里有的值会覆盖 yaml；CSS 里没有的配置会沿用原 yaml：

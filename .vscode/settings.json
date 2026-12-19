@@ -1,5 +1,6 @@
 {
     "powerquery.client.additionalSymbolsDirectories": [
-        "d:/Home/Scripts/generate_size_chart_html/.vscode/excel-pq-symbols"
+        "d:/Home/Scripts/generate_size_chart_html/.vscode/excel-pq-symbols",
+        "d:/Licheng/Repo/generate_size_chart_html/.vscode/excel-pq-symbols"
     ]
 }

@@ -42,6 +42,7 @@ DEFAULT_COLUMN_SOURCES = {
         "TITLE": ["TITLE"],
         "MODEL": ["SHORT-MODEL", "MODEL"],
         "CAB": ["SHORT-CAB", "CAB"],
+        "SIZE": ["SIZE", "BACKSIZE"],
         "STORE": ["店铺"],
     },
     "generic": {},
@@ -409,6 +410,18 @@ tbody td {
   background: var(--size-s-background, var(--size-badge-background));
 }
 
+.size-l {
+  background: var(--size-l-background, var(--size-badge-background));
+}
+
+.size-y {
+  background: var(--size-y-background, var(--size-badge-background));
+}
+
+.size-p {
+  background: var(--size-p-background, var(--size-badge-background));
+}
+
 .size-other {
   background: var(--size-other-background, var(--size-badge-background));
 }
@@ -461,6 +474,8 @@ CSS_CONFIG = [
     ("model_col_width", "model-col-width", "25%", ""),
     ("year_col_width", "year-col-width", "25%", ""),
     ("type_col_width", "type-col-width", "35%", ""),
+    ("model_col_min_ratio", "model-col-min-ratio", "18%", ""),
+    ("type_col_min_ratio", "type-col-min-ratio", "20%", ""),
     ("cab_col_width", "cab-col-width", "20%", ""),
     ("bed_col_width", "bed-col-width", "20%", ""),
     ("size_col_width", "size-col-width", "15%", ""),
@@ -521,6 +536,9 @@ CSS_CONFIG = [
     ("size_c_background", "size-c-background", "#d62828", ""),
     ("size_h_background", "size-h-background", "#00a6a6", ""),
     ("size_s_background", "size-s-background", "#f28c28", ""),
+    ("size_l_background", "size-l-background", "#2e7d32", ""),
+    ("size_y_background", "size-y-background", "#7b1fa2", ""),
+    ("size_p_background", "size-p-background", "#455a64", ""),
     ("size_other_background", "size-other-background", "#6b7280", ""),
 ]
 
@@ -1208,6 +1226,94 @@ def column_sources_for_profile(config: dict[str, str], profile_key: str) -> dict
     }
 
 
+def special_store_value(config: dict[str, str]) -> str:
+    return (
+        config.get("special_store_value", "").strip()
+        or config.get("special_store", "").strip()
+    )
+
+
+def special_store_column_sources(
+    config: dict[str, str],
+    profile_key: str,
+) -> dict[str, list[str]]:
+    sources: dict[str, list[str]] = {}
+    for target_column in DEFAULT_COLUMN_SOURCES.get(profile_key, {}):
+        key = f"{target_column.lower()}_column"
+        value = ""
+        for prefix in profile_config_prefixes(profile_key):
+            value = config.get(f"special_store_{prefix}{key}", "").strip()
+            if value:
+                break
+        if not value:
+            value = config.get(f"special_store_{key}", "").strip()
+        if value:
+            sources[target_column] = parse_column_sources(value)
+    return sources
+
+
+def apply_special_store_column_sources(
+    rows: list[dict[str, str]],
+    input_columns: set[str],
+    config: dict[str, str],
+    profile_key: str,
+) -> set[str]:
+    store_value = special_store_value(config)
+    if not store_value:
+        return input_columns
+    store_column = configured_field(config, profile_key, "store_column", "", "")
+    if not store_column or store_column not in input_columns:
+        return input_columns
+
+    column_sources = special_store_column_sources(config, profile_key)
+    if not column_sources:
+        return input_columns
+
+    normalized_columns = set(input_columns)
+    for target_column, sources in column_sources.items():
+        if not any(source in input_columns for source in sources):
+            continue
+        normalized_columns.add(target_column)
+        for row in rows:
+            if row.get(store_column, "").strip() != store_value:
+                continue
+            for source in sources:
+                value = row.get(source, "").strip()
+                if target_column == "TITLE" and value.startswith("#"):
+                    continue
+                if value:
+                    row[target_column] = value
+                    break
+            else:
+                row[target_column] = ""
+    return normalized_columns
+
+
+def missing_special_store_source_columns(
+    rows: list[dict[str, str]],
+    config: dict[str, str],
+    profile_key: str,
+    input_columns: set[str],
+    target_columns: Iterable[str],
+) -> list[str]:
+    store_value = special_store_value(config)
+    if not store_value:
+        return []
+    store_column = configured_field(config, profile_key, "store_column", "", "")
+    if not store_column or not any(
+        row.get(store_column, "").strip() == store_value for row in rows
+    ):
+        return []
+
+    special_sources = special_store_column_sources(config, profile_key)
+    missing: list[str] = []
+    for target_column in target_columns:
+        for source in special_sources.get(target_column, []):
+            if source not in input_columns and source not in missing:
+                missing.append(source)
+    return missing
+
+
 def detect_profile_with_sources(
     rows: list[dict[str, str]],
     input_columns: set[str],
@@ -1220,6 +1326,12 @@ def detect_profile_with_sources(
             rows,
             input_columns,
             column_sources_for_profile(config, profile_key),
+        )
+        normalized_columns = apply_special_store_column_sources(
+            rows,
+            normalized_columns,
+            config,
+            profile_key,
         )
         detected_brand_column, detected_table_columns = PROFILE_DEFAULT_FIELDS.get(
             profile_key,
@@ -1235,12 +1347,24 @@ def detect_profile_with_sources(
             input_columns,
             column_sources_for_profile(config, profile_key),
         )
+        normalized_columns = apply_special_store_column_sources(
+            rows,
+            normalized_columns,
+            config,
+            profile_key,
+        )
         return normalized_columns, detected_profile, detected_brand_column, detected_table_columns
 
     non_pickup_columns = apply_column_sources(
         rows,
         input_columns,
         column_sources_for_profile(config, "non_pickup"),
+    )
+    non_pickup_columns = apply_special_store_column_sources(
+        rows,
+        non_pickup_columns,
+        config,
+        "non_pickup",
     )
     detected_profile, detected_brand_column, detected_table_columns = detect_input_profile(non_pickup_columns)
     if detected_profile == "non-pickup":
@@ -1255,7 +1379,7 @@ def missing_columns(input_columns: set[str], required_columns: Iterable[str]) ->
 
 def css_class_for_size(value: str) -> str:
     first = value[:1].upper()
-    if first in {"A", "C", "H", "S"}:
+    if first in {"A", "C", "H", "S", "L", "Y", "P"}:
         return f"size-{first.lower()}"
     return "size-other"
 
@@ -1752,22 +1876,31 @@ def render_html(
   </main>
   <script>
   (function () {{
-    function numberFromCss(name, fallback) {{
-      var raw = getComputedStyle(document.documentElement).getPropertyValue(name);
+    var measureCanvas = document.createElement("canvas");
+    var measureContext = measureCanvas.getContext("2d");
+
+    function numberFromCss(element, name, fallback) {{
+      var raw = getComputedStyle(element || document.documentElement).getPropertyValue(name);
       var match = raw && raw.match(/-?\\d+(?:\\.\\d+)?/);
       return match ? parseFloat(match[0]) : fallback;
     }}
 
-    function fitText(element) {{
+    function resetFitText(element) {{
       var computed = getComputedStyle(element);
-      var maxSize = parseFloat(element.dataset.maxFontSize || computed.fontSize) || 12;
-      var minSize = numberFromCss("--fit-text-min-font-size", 7);
-      element.style.fontSize = "";
+      if (!element.dataset.maxFontSize) {{
+        element.dataset.maxFontSize = String(parseFloat(computed.fontSize) || 12);
+      }}
+      element.style.fontSize = element.dataset.maxFontSize + "px";
       element.style.whiteSpace = "nowrap";
+    }}
+
+    function fitText(element) {{
+      resetFitText(element);
+      var maxSize = parseFloat(element.dataset.maxFontSize) || 12;
+      var minSize = numberFromCss(element, "--fit-text-min-font-size", 7);
       if (element.scrollWidth <= element.clientWidth) {{
         return;
       }}
-      element.style.fontSize = maxSize + "px";
       var size = maxSize;
       while (size > minSize && element.scrollWidth > element.clientWidth) {{
         size -= 0.25;
@@ -1775,7 +1908,139 @@ def render_html(
       }}
     }}
 
+    function measuredTextWidth(element) {{
+      var computed = getComputedStyle(element);
+      if (!measureContext) {{
+        return element.scrollWidth;
+      }}
+      measureContext.font = [
+        computed.fontStyle,
+        computed.fontVariant,
+        computed.fontWeight,
+        computed.fontSize,
+        computed.fontFamily
+      ].join(" ");
+      var text = element.textContent || "";
+      var width = measureContext.measureText(text).width;
+      var letterSpacing = parseFloat(computed.letterSpacing);
+      if (Number.isFinite(letterSpacing) && text.length > 1) {{
+        width += letterSpacing * (text.length - 1);
+      }}
+      return width;
+    }}
+
+    function requiredCellWidth(cell) {{
+      var content = cell.querySelector(".fit-text") || cell;
+      var cellStyle = getComputedStyle(cell);
+      return measuredTextWidth(content)
+        + (parseFloat(cellStyle.paddingLeft) || 0)
+        + (parseFloat(cellStyle.paddingRight) || 0)
+        + (parseFloat(cellStyle.borderLeftWidth) || 0)
+        + (parseFloat(cellStyle.borderRightWidth) || 0)
+        + 1;
+    }}
+
+    function columnCells(table, className) {{
+      return Array.prototype.slice.call(table.querySelectorAll("th." + className + ", td." + className));
+    }}
+
+    function columnRequiredWidth(table, className) {{
+      return columnCells(table, className).reduce(function (maximum, cell) {{
+        return Math.max(maximum, requiredCellWidth(cell));
+      }}, 0);
+    }}
+
+    function columnOverflows(table, className) {{
+      return columnCells(table, className).some(function (cell) {{
+        var content = cell.querySelector(".fit-text");
+        return content
+          ? measuredTextWidth(content) > content.clientWidth + 0.5
+          : cell.scrollWidth > cell.clientWidth + 0.5;
+      }});
+    }}
+
+    function sum(values) {{
+      return values.reduce(function (total, value) {{ return total + value; }}, 0);
+    }}
+
+    function allocateAdaptiveWidths(required, minimums, current, available) {{
+      var minimumTotal = sum(minimums);
+      if (minimumTotal > available && minimumTotal > 0) {{
+        var minimumScale = available / minimumTotal;
+        minimums = minimums.map(function (value) {{ return value * minimumScale; }});
+      }}
+
+      var fullSize = required.map(function (value, index) {{
+        return Math.max(value, minimums[index]);
+      }});
+      var allocated;
+      if (sum(fullSize) <= available) {{
+        allocated = fullSize.slice();
+      }} else {{
+        var low = 0;
+        var high = 1;
+        for (var iteration = 0; iteration < 40; iteration += 1) {{
+          var middle = (low + high) / 2;
+          var candidateTotal = sum(required.map(function (value, index) {{
+            return Math.max(minimums[index], value * middle);
+          }}));
+          if (candidateTotal <= available) {{
+            low = middle;
+          }} else {{
+            high = middle;
+          }}
+        }}
+        allocated = required.map(function (value, index) {{
+          return Math.max(minimums[index], value * low);
+        }});
+      }}
+
+      var remainder = Math.max(0, available - sum(allocated));
+      var weights = current.map(function (value) {{ return Math.max(1, value); }});
+      var weightTotal = sum(weights);
+      return allocated.map(function (value, index) {{
+        return value + remainder * weights[index] / weightTotal;
+      }});
+    }}
+
+    function rebalanceNonPickupTable(section) {{
+      var table = section.querySelector("table");
+      if (!table) {{
+        return;
+      }}
+      var columns = [
+        {{ className: "col-model", cssName: "--model-col-width", minName: "--model-col-min-ratio", fallback: 18 }},
+        {{ className: "col-type", cssName: "--type-col-width", minName: "--type-col-min-ratio", fallback: 20 }}
+      ];
+      if (!columns.some(function (column) {{ return columnOverflows(table, column.className); }})) {{
+        return;
+      }}
+
+      var tableWidth = table.getBoundingClientRect().width;
+      var current = columns.map(function (column) {{
+        var header = table.querySelector("th." + column.className);
+        return header ? header.getBoundingClientRect().width : 0;
+      }});
+      var available = sum(current);
+      if (tableWidth <= 0 || available <= 0) {{
+        return;
+      }}
+
+      var required = columns.map(function (column) {{
+        return columnRequiredWidth(table, column.className);
+      }});
+      var minimums = columns.map(function (column) {{
+        return tableWidth * numberFromCss(section, column.minName, column.fallback) / 100;
+      }});
+      var allocated = allocateAdaptiveWidths(required, minimums, current, available);
+      columns.forEach(function (column, index) {{
+        section.style.setProperty(column.cssName, (allocated[index] / tableWidth * 100).toFixed(4) + "%");
+      }});
+    }}
+
     function run() {{
+      document.querySelectorAll(".fit-text").forEach(resetFitText);
+      document.querySelectorAll(".brand-table.profile-non-pickup").forEach(rebalanceNonPickupTable);
       document.querySelectorAll(".fit-text").forEach(fitText);
     }}
 
@@ -2038,6 +2303,17 @@ def prepare_inputs(
             profile_key,
             source_input_columns,
             [brand_column, *table_columns, store_column],
+        )
+        missing_sources.extend(
+            source
+            for source in missing_special_store_source_columns(
+                rows,
+                config,
+                profile_key,
+                source_input_columns,
+                [brand_column, *table_columns],
+            )
+            if source not in missing_sources
         )
         if missing_sources:
             raise ValueError(
